@@ -8,7 +8,7 @@ THEOS ?= /home/user/theos
 include $(THEOS)/makefiles/common.mk
 
 # 打包后端用 dpkg-deb，control/data 两个 tar 都走 xz（dm.pl 默认 control 用 gzip）
-_THEOS_PLATFORM_DPKG_DEB = dpkg-deb
+_THEOS_PLATFORM_DPKG_DEB = $(THEOS_PROJECT_DIR)/scripts/dpkg-deb-root
 _THEOS_PLATFORM_DPKG_DEB_COMPRESSION = xz
 
 TWEAK_NAME = SafariX_CN

@@ -1,0 +1,3 @@
+#!/bin/sh
+# 以 root 属主编码进 deb，不依赖 runner 文件属主；透传 theos 的打包参数。
+exec dpkg-deb --root-owner-group "$@"
