@@ -3,6 +3,10 @@
 对上游 `com.0xkuj.safarix` 1.9.9.1 的**显示层汉化 hook**（独立 dylib）。
 设备：iPhone 14 Pro Max / iOS 16.5 / Dopamine 隐根 / libhooker roothide。
 
+## 包元数据
+- Package：`com.safarix.zh-hans`；名称：Safari X 简体中文；作者：一个人的冬季
+- 架构：`iphoneos-arm64e` 单切片（新 ptrauth ABI）；压缩：xz（control.tar.xz / data.tar.xz）
+
 ## 定位
 - 运行时 hook `UILabel setText:/setAttributedText:/drawRect:` 与 `UIViewController setTitle:`，白名单仅 `SFX*` / `SafariX*` 自有控制器与 Cell。
 - **只换显示层英文**；字典 key、偏好键、图标名、配置持久化值保留英文，匹配 / 派发 / 回读不因翻译断裂。
@@ -19,7 +23,7 @@ control                   # 包元数据
 
 ## 本地编译（需 macOS / Xcode 或完整 theos 工具链）
 ```bash
-make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COMPRESSION_TYPE=xz
 ```
 产物在 `./packages/`。
 

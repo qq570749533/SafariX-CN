@@ -1,7 +1,7 @@
 DEBUG = 0
 FINALPACKAGE = 1
 
-ARCHS = arm64 arm64e
+ARCHS = arm64e
 TARGET = iphone:clang:16.5:15.0
 THEOS ?= /home/user/theos
 

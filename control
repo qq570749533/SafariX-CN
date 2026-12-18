@@ -1,9 +1,9 @@
-Package: com.qq570749533.safarixcn
-Name: SafariX 汉化
+Package: com.safarix.zh-hans
+Name: Safari X 简体中文
 Version: 1.0-1
 Architecture: iphoneos-arm64e
 Section: Tweaks
-Maintainer: qq570749533
-Author: qq570749533
+Author: 一个人的冬季
+Maintainer: 一个人的冬季
 Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
-Description: SafariX 显示层汉化 hook。仅替换设置面板与浏览器工具栏的英文按钮名；字典键、偏好键、图标名、配置持久化值保留英文，不中断匹配与派发。需先安装上游 SafariX 主插件。
+Description: Safari X 汉化
