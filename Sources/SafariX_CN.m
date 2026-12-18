@@ -8,25 +8,43 @@
 
 static NSDictionary *gMap = nil;
 
+// 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文
 static NSString *Zh(NSString *s) {
     if (![s isKindOfClass:[NSString class]]) return s;
-    NSString *t = gMap[s];
-    return t ? t : s;
+    NSString *hit = gMap[s];
+    if (!hit) {
+        NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (![t isEqualToString:s]) hit = gMap[t];
+    }
+    return hit ? hit : s;
+}
+
+// 类名前缀白名单，按 Class 轻量缓存，避免每次 responder 遍历都反复 NSStringFromClass 分配字符串
+static NSMutableDictionary *sClassCache = nil;
+static BOOL WhitelistedClass(Class cls) {
+    if (!cls) return NO;
+    if (!sClassCache) sClassCache = [[NSMutableDictionary alloc] init];
+    NSString *name = NSStringFromClass(cls);
+    NSNumber *cached = sClassCache[name];
+    if (cached) return cached.boolValue;
+    BOOL ok = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
+    sClassCache[name] = [NSNumber numberWithBool:ok];
+    return ok;
 }
 
 // 定向白名单：仅 SafariX 自有类（SFX* / SafariX* 前缀）的控制器与 Cell 生效
 static BOOL WhitelistedResponder(id r) {
     if (!r) return NO;
-    NSString *cn = NSStringFromClass([r class]);
-    return [cn hasPrefix:@"SFX"] || [cn hasPrefix:@"SafariX"];
+    return WhitelistedClass([r class]);
 }
 
 static id NextResponder(id o) {
     return ((id (*)(id, SEL))objc_msgSend)(o, @selector(nextResponder));
 }
 
+// 视图自身也要纳入判断：Cell 自身即白名单类，从 nextResponder 起链会漏掉它
 static BOOL InWhitelist(id view) {
-    id r = NextResponder(view);
+    id r = view;
     while (r) {
         if (WhitelistedResponder(r)) return YES;
         r = NextResponder(r);

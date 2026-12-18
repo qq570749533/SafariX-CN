@@ -34,6 +34,9 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COM
 - 偏好 / 字典键：`isXxx`、`enabledButtons`、`enabledMLTButtons`、`label`、`imageName`、`domain/expirationDate/name/path/secure/value/isHTTPOnly/httpOnly/true`、各类 Color 键、`blackListDomains/whiteListDomains`。
 - SF Symbol 图标名；类名 / 选择子 / 通知名 / URL / 字体 / 协议前缀。
 
+## 变更记录
+- 保守优化（覆盖与词条不变）：白名单判断纳入视图自身（修 Cell 漏判）；查表前先去首尾空白再补匹配；类名前缀判断按 Class 轻量缓存，减少 responder 遍历里的字符串分配。
+
 ## 编译限制
 - 本机 clang-11 为旧 ABI，链接报 `incompatible arm64e ABI compiler`，编不出可靠的新 ptrauth arm64e 二进制。
 - 可装机成品由 macOS CI（Xcode / 新版 clang）重编；本地只做静态核对。
