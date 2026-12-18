@@ -7,6 +7,10 @@ THEOS ?= /home/user/theos
 
 include $(THEOS)/makefiles/common.mk
 
+# 打包后端用 dpkg-deb，control/data 两个 tar 都走 xz（dm.pl 默认 control 用 gzip）
+_THEOS_PLATFORM_DPKG_DEB = dpkg-deb
+_THEOS_PLATFORM_DPKG_DEB_COMPRESSION = xz
+
 TWEAK_NAME = SafariX_CN
 SafariX_CN_FILES = Sources/SafariX_CN.m
 SafariX_CN_CFLAGS = -fno-objc-arc -fno-stack-protector -Wno-deprecated-declarations -Os
