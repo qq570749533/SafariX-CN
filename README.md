@@ -15,7 +15,7 @@
 ## 工程结构
 ```
 Sources/SafariX_CN.m      # hook 实现 + gMap 映射表（33 条）
-SafariX_CN.plist          # MS 注入过滤：Preferences + mobilesafari
+SafariX_CN.plist          # MS 注入过滤：仅 com.apple.Preferences（设置面板；浏览器文案由主插件处理）
 Makefile                  # theos tweak 工程
 control                   # 包元数据
 .github/workflows/build.yml # macOS CI：theos + iPhoneOS16.5.sdk + make package
