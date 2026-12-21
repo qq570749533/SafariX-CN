@@ -35,6 +35,10 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COM
 - SF Symbol 图标名；类名 / 选择子 / 通知名 / URL / 字体 / 协议前缀。
 
 ## 变更记录
+- v1.0-3（钩子复核后的收口）：
+  - 复核发现 `didMoveToWindow` 由 `UIView` 提供、`UILabel` 自身未实现，直接 `method_setImplementation` 会改到 **UIView 全体**；而白名单里含 `SFXColorPickerCell` / `SFXCustomTextViewCell` 这类非 UILabel 视图，走到 `[self text]` 会 unrecognized selector 崩溃。现改为给 `UILabel` 单独 `class_addMethod` 加 override，并在入口用 `isKindOfClass:UILabel` 硬限定。
+  - 其余三处 hook（`UILabel setText:` / `setAttributedText:` / `UIViewController setTitle:`）均为类自身实现，`method_setImplementation` 语义正确，保持不动。
+  - 复核结论：设置页全部界面类都是 `SFX*`（RootList / ButtonsList / MLTButtonsList / Features / ButtonDetail / Colors / JSInjection / BlockDomains / ColorPickerCell / CustomTextViewCell / SafariXDomainViewController），确实落在白名单前缀内，所以「空白」不能用"没命中"排除，只能靠"钩子不写坏数据"来保证。
 - v3（修「偶尔进插件列表空白」）：
   - 去掉 `drawRect:` 里的写回。在绘制中改文案会重新置 `needsDisplay`，形成重绘自激；绘制被取消时该行就整行不画，表现为列表空白。
   - 兜底改为 `didMoveToWindow` 一次性补翻（只写一次，值不变不写）。

@@ -158,8 +158,12 @@ static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
 
 // 兜底一次：文案在视图还没进层级时设进去的（那时 responder 链上还没有白名单祖先），
 // 挂到 window 之后补翻一次。只写一次，值不变就不写，不做任何每帧触发的事情。
+// 注意：必须限定在 UILabel 上——UILabel 未自带 didMoveToWindow，若直接改继承来的 Method
+// 会落到 UIView，届时白名单里的 Cell（非 UILabel）会因为不响应 text 而崩。
+static Class gUILabelClass = Nil;
+
 static void zh_didMoveToWindow(id self, SEL _cmd) {
-    if (!sHookDepth && InWhitelist(self)) {
+    if (!sHookDepth && gUILabelClass && [self isKindOfClass:gUILabelClass] && InWhitelist(self)) {
         NSString *cur = ((NSString * (*)(id, SEL))objc_msgSend)(self, @selector(text));
         if ([cur isKindOfClass:[NSString class]] && cur.length) {
             NSString *zh = Zh(cur);
@@ -213,12 +217,27 @@ static void SafariX_CN_Init(void) {
 
     Class lbl = objc_getClass("UILabel");
     if (lbl) {
+        gUILabelClass = lbl;
         Method m1 = class_getInstanceMethod(lbl, @selector(setText:));
         Method m2 = class_getInstanceMethod(lbl, @selector(setAttributedText:));
-        Method m4 = class_getInstanceMethod(lbl, @selector(didMoveToWindow));
         if (m1) orig_setText = method_setImplementation(m1, (IMP)zh_setText);
         if (m2) orig_setAttr  = method_setImplementation(m2, (IMP)zh_setAttr);
-        if (m4) orig_didMoveToWindow = method_setImplementation(m4, (IMP)zh_didMoveToWindow);
+
+        // didMoveToWindow 由 UIView 提供，UILabel 自己没实现。
+        // 直接 method_setImplementation 会改到 UIView 全体实现 → 给 UILabel 单加一层 override。
+        Method m4 = class_getInstanceMethod(lbl, @selector(didMoveToWindow));
+        if (m4) {
+            IMP inherited = class_getMethodImplementation(class_getSuperclass(lbl), @selector(didMoveToWindow));
+            if (method_getImplementation(m4) == inherited) {
+                orig_didMoveToWindow = inherited;
+                if (!class_addMethod(lbl, @selector(didMoveToWindow),
+                                     (IMP)zh_didMoveToWindow, method_getTypeEncoding(m4))) {
+                    orig_didMoveToWindow = method_setImplementation(m4, (IMP)zh_didMoveToWindow);
+                }
+            } else {
+                orig_didMoveToWindow = method_setImplementation(m4, (IMP)zh_didMoveToWindow);
+            }
+        }
     }
 
     // 控制器导航标题（setTitle:），覆盖 UILabel 链路未拦截的大标题
