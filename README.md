@@ -8,7 +8,7 @@
 - 架构：`iphoneos-arm64e` 单切片（新 ptrauth ABI）；压缩：xz（control.tar.xz / data.tar.xz）
 
 ## 定位
-- 运行时 hook `UILabel setText:/setAttributedText:/drawRect:` 与 `UIViewController setTitle:`，白名单仅 `SFX*` / `SafariX*` 自有控制器与 Cell。
+- 运行时 hook `UILabel setText:/setAttributedText:/didMoveToWindow:` 与 `UIViewController setTitle:`，白名单仅 `SFX*` / `SafariX*` 自有控制器与 Cell。
 - **只换显示层英文**；字典 key、偏好键、图标名、配置持久化值保留英文，匹配 / 派发 / 回读不因翻译断裂。
 - 本包**不含上游 SafariX 主插件本体**，需先安装上游原包；本仓库只编译自有汉化 hook。
 
@@ -35,6 +35,13 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COM
 - SF Symbol 图标名；类名 / 选择子 / 通知名 / URL / 字体 / 协议前缀。
 
 ## 变更记录
+- v3（修「偶尔进插件列表空白」）：
+  - 去掉 `drawRect:` 里的写回。在绘制中改文案会重新置 `needsDisplay`，形成重绘自激；绘制被取消时该行就整行不画，表现为列表空白。
+  - 兜底改为 `didMoveToWindow` 一次性补翻（只写一次，值不变不写）。
+  - 加线程内重入闸，hook 内的写回不再自激。
+  - 带 `NSTextAttachment`（图标/徽标）的属性串整串跳过，避免替换正文把附件抹掉后显示为空。
+  - 白名单判定改为 Class 指针小表缓存 + `os_unfair_lock`，替代多线程下无保护的 `NSMutableDictionary`。
+  - responder 链遍历加上限，防异常链卡主线程。
 - 保守优化（覆盖与词条不变）：白名单判断纳入视图自身（修 Cell 漏判）；查表前先去首尾空白再补匹配；类名前缀判断按 Class 轻量缓存，减少 responder 遍历里的字符串分配。
 
 ## 编译限制

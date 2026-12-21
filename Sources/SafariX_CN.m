@@ -1,108 +1,176 @@
-// SafariX_CN v2 —— 定向显示层汉化（仅 SafariX 自有控制器/Cell，不做全局汉化）
+// SafariX_CN v3 —— 定向显示层汉化（仅 SafariX 自有控制器/Cell，不做全局汉化）
 // 纯 C / objc runtime，无分类、无 substrate。
 // 只在显示层把英文按钮名映射为中文；字典 key、偏好键、图标名、配置持久化值仍保留英文，
 // 匹配/派发/回读不因翻译断裂。
+//
+// v3 修复「偶尔进插件列表空白」：取消 drawRect: 里的写回（在绘制中 setText 会持续置
+// needsDisplay 形成重绘自激，绘制被取消时整行就不画），改为只写一次、值不变就不写；
+// 白名单判定改用类指针缓存 + 锁，去掉多线程争用 NSMutableDictionary 的隐患。
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <os/lock.h>
 
 static NSDictionary *gMap = nil;
 
 // 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文
 static NSString *Zh(NSString *s) {
-    if (![s isKindOfClass:[NSString class]]) return s;
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return s;
     NSString *hit = gMap[s];
-    if (!hit) {
-        NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (![t isEqualToString:s]) hit = gMap[t];
-    }
-    return hit ? hit : s;
+    if (hit) return hit;
+    NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (t.length && ![t isEqualToString:s]) return gMap[t] ?: s;
+    return s;
 }
 
-// 类名前缀白名单，按 Class 轻量缓存，避免每次 responder 遍历都反复 NSStringFromClass 分配字符串
-static NSMutableDictionary *sClassCache = nil;
+// 类名前缀白名单：以 Class 指针为键的小表缓存，命中不分配字符串；
+// 表内读写都在同一把锁里，跨线程安全。
+#define kClassCacheCap 512
+static Class sClsKeys[kClassCacheCap];
+static BOOL sClsVals[kClassCacheCap];
+static size_t sClsCount = 0;
+static os_unfair_lock sClsLock = OS_UNFAIR_LOCK_INIT;
+
 static BOOL WhitelistedClass(Class cls) {
     if (!cls) return NO;
-    if (!sClassCache) sClassCache = [[NSMutableDictionary alloc] init];
-    NSString *name = NSStringFromClass(cls);
-    NSNumber *cached = sClassCache[name];
-    if (cached) return cached.boolValue;
-    BOOL ok = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
-    sClassCache[name] = [NSNumber numberWithBool:ok];
-    return ok;
-}
+    os_unfair_lock_lock(&sClsLock);
+    for (size_t i = 0; i < sClsCount; i++) {
+        if (sClsKeys[i] == cls) {
+            BOOL v = sClsVals[i];
+            os_unfair_lock_unlock(&sClsLock);
+            return v;
+        }
+    }
+    os_unfair_lock_unlock(&sClsLock);
 
-// 定向白名单：仅 SafariX 自有类（SFX* / SafariX* 前缀）的控制器与 Cell 生效
-static BOOL WhitelistedResponder(id r) {
-    if (!r) return NO;
-    return WhitelistedClass([r class]);
+    // 未命中：锁外取类名（NSStringFromClass 可能触发 +initialize，不在持锁时调用）
+    NSString *name = NSStringFromClass(cls);
+    BOOL ok = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
+
+    os_unfair_lock_lock(&sClsLock);
+    // 双检：并发下同一类可能已被别的线程写入
+    for (size_t i = 0; i < sClsCount; i++) {
+        if (sClsKeys[i] == cls) {
+            ok = sClsVals[i];
+            os_unfair_lock_unlock(&sClsLock);
+            return ok;
+        }
+    }
+    if (sClsCount < kClassCacheCap) {
+        sClsKeys[sClsCount] = cls;
+        sClsVals[sClsCount] = ok;
+        sClsCount++;
+    }
+    os_unfair_lock_unlock(&sClsLock);
+    return ok;
 }
 
 static id NextResponder(id o) {
     return ((id (*)(id, SEL))objc_msgSend)(o, @selector(nextResponder));
 }
 
-// 视图自身也要纳入判断：Cell 自身即白名单类，从 nextResponder 起链会漏掉它
+// 视图自身也纳入判断：Cell 自身即白名单类，从 nextResponder 起链会漏掉它。
+// 链长加上限，避免异常 responder 环把主线程卡死。
 static BOOL InWhitelist(id view) {
     id r = view;
-    while (r) {
-        if (WhitelistedResponder(r)) return YES;
+    int depth = 0;
+    while (r && depth++ < 48) {
+        if (WhitelistedClass([r class])) return YES;
         r = NextResponder(r);
     }
     return NO;
 }
 
+// 重入闸：hook 内写回文案时会再次走 setText:，不拦住就会自激。
+static _Thread_local int sHookDepth = 0;
+
 static IMP orig_setText = NULL;
 static IMP orig_setAttr = NULL;
-static IMP orig_drawRect = NULL;
 static IMP orig_setTitle = NULL;
+static IMP orig_didMoveToWindow = NULL;
 
 // 控制器导航标题（setTitle:），白名单按控制器类名前缀，不沿 responder 链
 static void zh_setTitle(id self, SEL _cmd, NSString *t) {
-    if (!WhitelistedResponder(self)) {
+    if (sHookDepth || !WhitelistedClass([self class])) {
         ((void (*)(id, SEL, NSString *))orig_setTitle)(self, _cmd, t);
         return;
     }
-    ((void (*)(id, SEL, NSString *))orig_setTitle)(self, _cmd, Zh(t));
+    NSString *n = Zh(t);
+    if (!n || n == t || [n isEqualToString:t]) {
+        ((void (*)(id, SEL, NSString *))orig_setTitle)(self, _cmd, t);
+        return;
+    }
+    sHookDepth++;
+    ((void (*)(id, SEL, NSString *))orig_setTitle)(self, _cmd, n);
+    sHookDepth--;
 }
 
 static void zh_setText(id self, SEL _cmd, NSString *t) {
-    if (!InWhitelist(self)) {
+    if (sHookDepth || ![t isKindOfClass:[NSString class]] || !InWhitelist(self)) {
         ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
         return;
     }
-    ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, Zh(t));
+    NSString *n = Zh(t);
+    if (!n || n == t || [n isEqualToString:t]) {
+        ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
+        return;
+    }
+    sHookDepth++;
+    ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, n);
+    sHookDepth--;
+}
+
+// 属性串里带附件（NSTextAttachment 图标/徽标）时整串不碰：替换正文会把附件一起抹掉，
+// 表现就是该行空白。
+static BOOL HasAttachment(NSAttributedString *t) {
+    __block BOOL found = NO;
+    [t enumerateAttribute:NSAttachmentAttributeName
+                  inRange:NSMakeRange(0, t.length)
+                  options:0
+               usingBlock:^(id value, NSRange range, BOOL *stop) {
+        if (value) { found = YES; *stop = YES; }
+    }];
+    return found;
 }
 
 static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
-    if (!InWhitelist(self)) {
+    if (sHookDepth || ![t isKindOfClass:[NSAttributedString class]] || t.length == 0 || !InWhitelist(self)) {
         ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
         return;
     }
-    if (t.length) {
-        NSString *o = t.string;
-        NSString *n = Zh(o);
-        if (![n isEqualToString:o]) {
-            NSMutableAttributedString *m = [t mutableCopy];
-            [m replaceCharactersInRange:NSMakeRange(0, m.length) withString:n];
-            ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, m);
-            return;
-        }
+    if (HasAttachment(t)) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+        return;
     }
-    ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+    NSString *o = t.string;
+    NSString *n = Zh(o);
+    if (!n || [n isEqualToString:o]) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+        return;
+    }
+    NSMutableAttributedString *m = [t mutableCopy];
+    [m replaceCharactersInRange:NSMakeRange(0, m.length) withString:n];
+    sHookDepth++;
+    ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, m);
+    sHookDepth--;
 }
 
-static void zh_drawRect(id self, SEL _cmd, CGRect rect) {
-    if (InWhitelist(self)) {
+// 兜底一次：文案在视图还没进层级时设进去的（那时 responder 链上还没有白名单祖先），
+// 挂到 window 之后补翻一次。只写一次，值不变就不写，不做任何每帧触发的事情。
+static void zh_didMoveToWindow(id self, SEL _cmd) {
+    if (!sHookDepth && InWhitelist(self)) {
         NSString *cur = ((NSString * (*)(id, SEL))objc_msgSend)(self, @selector(text));
-        if (cur.length) {
+        if ([cur isKindOfClass:[NSString class]] && cur.length) {
             NSString *zh = Zh(cur);
-            if (![zh isEqualToString:cur]) {
+            if (zh && ![zh isEqualToString:cur]) {
+                sHookDepth++;
                 ((void (*)(id, SEL, NSString *))objc_msgSend)(self, @selector(setText:), zh);
+                sHookDepth--;
             }
         }
     }
-    ((void (*)(id, SEL, CGRect))orig_drawRect)(self, _cmd, rect);
+    ((void (*)(id, SEL))orig_didMoveToWindow)(self, _cmd);
 }
 
 __attribute__((constructor))
@@ -147,10 +215,10 @@ static void SafariX_CN_Init(void) {
     if (lbl) {
         Method m1 = class_getInstanceMethod(lbl, @selector(setText:));
         Method m2 = class_getInstanceMethod(lbl, @selector(setAttributedText:));
-        Method m3 = class_getInstanceMethod(lbl, @selector(drawRect:));
+        Method m4 = class_getInstanceMethod(lbl, @selector(didMoveToWindow));
         if (m1) orig_setText = method_setImplementation(m1, (IMP)zh_setText);
         if (m2) orig_setAttr  = method_setImplementation(m2, (IMP)zh_setAttr);
-        if (m3) orig_drawRect = method_setImplementation(m3, (IMP)zh_drawRect);
+        if (m4) orig_didMoveToWindow = method_setImplementation(m4, (IMP)zh_didMoveToWindow);
     }
 
     // 控制器导航标题（setTitle:），覆盖 UILabel 链路未拦截的大标题
