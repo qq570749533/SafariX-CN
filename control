@@ -5,5 +5,5 @@ Architecture: iphoneos-arm64e
 Section: Tweaks
 Author: 一个人的冬季
 Maintainer: 一个人的冬季
-Depends: mobilesubstrate, preferenceloader, firmware (>= 15.0)
+Depends: mobilesubstrate, firmware (>= 15.0)
 Description: Safari X 汉化
