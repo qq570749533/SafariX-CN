@@ -24,8 +24,20 @@ static NSString *Zh(NSString *s) {
     return s;
 }
 
-// 类名前缀白名单：以 Class 指针为键的小表缓存，命中不分配字符串；
-// 表内读写都在同一把锁里，跨线程安全。
+// 仅放行「底部按钮」配置链路控制器：底部按钮列表、多功能按钮列表、按钮详情/配色。
+// 其它 SafariX 页面（主要功能/定制颜色/脚本注入/域名策略/根列表/域视图/Toast）一律不碰。
+static NSSet *AllowedControllerNames(void) {
+    static NSSet *s = nil;
+    if (!s) {
+        s = [NSSet setWithObjects:
+             @"SFXButtonsListController",
+             @"SFXMLTButtonsListController",
+             @"SFXButtonDetailController", nil];
+    }
+    return s;
+}
+
+// 以 Class 指针为键的小表缓存，命中不分配字符串；表内读写同一把锁，跨线程安全。
 #define kClassCacheCap 512
 static Class sClsKeys[kClassCacheCap];
 static BOOL sClsVals[kClassCacheCap];
@@ -46,7 +58,7 @@ static BOOL WhitelistedClass(Class cls) {
 
     // 未命中：锁外取类名（NSStringFromClass 可能触发 +initialize，不在持锁时调用）
     NSString *name = NSStringFromClass(cls);
-    BOOL ok = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
+    BOOL ok = [AllowedControllerNames() containsObject:name];
 
     os_unfair_lock_lock(&sClsLock);
     // 双检：并发下同一类可能已被别的线程写入
