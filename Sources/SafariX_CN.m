@@ -96,9 +96,12 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
     if ([vc respondsToSelector:@selector(childViewControllers)])
         for (id c in vc.childViewControllers)
             if (HasWhitelistedInTree(c, seen)) return YES;
-    if ([vc respondsToSelector:@selector(viewControllers)])
-        for (id c in [vc viewControllers])
+    // viewControllers 仅导航/标签控制器实现；基类指针上用 objc_msgSend 发送，避开编译期选择器校验。
+    if ([vc respondsToSelector:@selector(viewControllers)]) {
+        NSArray *vcs = ((NSArray * (*)(id, SEL))objc_msgSend)(vc, @selector(viewControllers));
+        for (id c in vcs)
             if (HasWhitelistedInTree(c, seen)) return YES;
+    }
     return NO;
 }
 
