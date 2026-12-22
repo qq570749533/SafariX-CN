@@ -97,7 +97,7 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
         for (id c in vc.childViewControllers)
             if (HasWhitelistedInTree(c, seen)) return YES;
     if ([vc respondsToSelector:@selector(viewControllers)])
-        for (id c in vc.viewControllers)
+        for (id c in [vc viewControllers])
             if (HasWhitelistedInTree(c, seen)) return YES;
     return NO;
 }
