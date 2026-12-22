@@ -333,7 +333,7 @@ static void SafariX_CN_Init(void) {
     unsigned int clsCount = 0;
     Class *classes = objc_copyClassList(&clsCount);
     if (classes) {
-        for (int i = 0; i < clsCount; i++) {
+        for (unsigned int i = 0; i < clsCount; i++) {
             if (WhitelistedClass(classes[i])) AttachTitleHook(classes[i]);
         }
         free(classes);
