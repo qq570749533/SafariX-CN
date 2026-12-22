@@ -176,8 +176,15 @@ static void AttachTitleHook(Class cls) {
     for (size_t i = 0; i < sTitleHookedCount; i++) {
         if (sTitleHooked[i] == cls) { os_unfair_lock_unlock(&sTitleLock); return; }
     }
-    Method mt = class_getInstanceMethod(cls, @selector(setTitle:));
-    if (mt) orig_setTitle = method_setImplementation(mt, (IMP)zh_setTitle);
+    SEL sel = @selector(setTitle:);
+    Method mt = class_getInstanceMethod(cls, sel);
+    const char *types = mt ? method_getTypeEncoding(mt) : "v@:@";
+    // 在子类自身方法列表建独立条目，不替换继承来的父类 Method；orig 只取一次：子类自带实现
+    // 用它，否则回退父类继承实现。避免第二次挂载把共享 orig 覆盖成钩子自身，转发时递归卡死。
+    IMP old = class_replaceMethod(cls, sel, (IMP)zh_setTitle, types);
+    if (!orig_setTitle) {
+        orig_setTitle = old ?: class_getMethodImplementation(class_getSuperclass(cls), sel);
+    }
     if (sTitleHookedCount < kClassCacheCap) sTitleHooked[sTitleHookedCount++] = cls;
     os_unfair_lock_unlock(&sTitleLock);
 }
@@ -328,14 +335,6 @@ static void SafariX_CN_Init(void) {
         }
     }
 
-    // 标题钩子只挂三控制器类自身：constructor 阶段已加载的直接挂；未加载的等首次在页面里
-    // 见到时由 WhitelistedClass 惰性补挂。不再替换全局 UIViewController。
-    unsigned int clsCount = 0;
-    Class *classes = objc_copyClassList(&clsCount);
-    if (classes) {
-        for (unsigned int i = 0; i < clsCount; i++) {
-            if (WhitelistedClass(classes[i])) AttachTitleHook(classes[i]);
-        }
-        free(classes);
-    }
+    // 标题钩子完全惰性：constructor 阶段 PreferenceBundle 控制器类尚未注册，全量扫类纯属
+    // 空跑并冷填缓存。首次在页面见到目标类时，由 WhitelistedClass 命中后补挂到该类自身。
 }
