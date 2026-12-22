@@ -3,10 +3,9 @@
 // 只在显示层把英文按钮名映射为中文；字典 key、偏好键、图标名、配置持久化值仍保留英文，
 // 匹配/派发/回读不因翻译断裂。
 //
-// 挂钩面：UILabel 的 setText:/setAttributedText:/didMoveToWindow: 保留全局挂钩（拦截列表行
-// 文字的唯一入口），入口经进程级闸门 + 三控制器精确匹配硬短路；setTitle: 不再替换全局
-// UIViewController，只惰性装到三控制器类自身。白名单判定用类指针缓存 + 锁，纯 C 字符串
-// 比较，不分配 NSSet/NSString 集合。
+// 挂钩面：UILabel 的 setText:/setAttributedText:/didMoveToWindow: 与 UIViewController
+// 的 setTitle: 走全局挂钩，入口经进程级闸门 + 三控制器精确匹配硬短路，非白名单控制器原样转发。
+// 白名单判定用类指针缓存 + 锁，纯 C 字符串比较，不分配 NSSet/NSString 集合。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -45,7 +44,6 @@ static size_t sClsCount = 0;
 static os_unfair_lock sClsLock = OS_UNFAIR_LOCK_INIT;
 
 static void zh_setTitle(id self, SEL _cmd, NSString *t);
-static void AttachTitleHook(Class cls);
 
 static BOOL WhitelistedClass(Class cls) {
     if (!cls) return NO;
@@ -83,8 +81,6 @@ static BOOL WhitelistedClass(Class cls) {
         sClsCount++;
     }
     os_unfair_lock_unlock(&sClsLock);
-    // 命中目标控制器：锁外惰性把标题钩子装到该类自身（幂等）
-    if (ok) AttachTitleHook(cls);
     return ok;
 }
 
@@ -97,8 +93,13 @@ static id NextResponder(id o) {
 static BOOL gHasWhitelistedCached = NO;
 static CFAbsoluteTime gHasWhitelistedAt = 0;
 
-static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
-    if (!vc) return NO;
+// 单次闸门遍历的节点预算：插件分类这类多层 VC / 视图树很大，主线程全量遍历会整页卡住；
+// 预算耗尽即停止并按未命中处理，标题 / 行文字的定向翻译不依赖这次遍历兜底。
+#define kTreeBudget 160
+
+static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen, int *budget) {
+    if (!vc || !budget || *budget <= 0) return NO;
+    (*budget)--;
     if (seen) {
         if ([seen containsObject:vc]) return NO;
         [seen addObject:vc];
@@ -114,15 +115,15 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
         }
     }
     if ([vc respondsToSelector:@selector(presentedViewController)] &&
-        HasWhitelistedInTree(vc.presentedViewController, seen)) return YES;
+        HasWhitelistedInTree(vc.presentedViewController, seen, budget)) return YES;
     if ([vc respondsToSelector:@selector(childViewControllers)])
         for (id c in vc.childViewControllers)
-            if (HasWhitelistedInTree(c, seen)) return YES;
+            if (HasWhitelistedInTree(c, seen, budget)) return YES;
     // viewControllers 仅导航/标签控制器实现；基类指针上用 objc_msgSend 发送，避开编译期选择器校验。
     if ([vc respondsToSelector:@selector(viewControllers)]) {
         NSArray *vcs = ((NSArray * (*)(id, SEL))objc_msgSend)(vc, @selector(viewControllers));
         for (id c in vcs)
-            if (HasWhitelistedInTree(c, seen)) return YES;
+            if (HasWhitelistedInTree(c, seen, budget)) return YES;
     }
     return NO;
 }
@@ -133,8 +134,9 @@ static BOOL CurrentWindowHasWhitelisted(void) {
     BOOL found = NO;
     @try {
         UIApplication *app = [UIApplication sharedApplication];
+        int budget = kTreeBudget;
         for (UIWindow *w in app.windows) {
-            if (HasWhitelistedInTree(w.rootViewController, [NSMutableSet set])) { found = YES; break; }
+            if (HasWhitelistedInTree(w.rootViewController, [NSMutableSet set], &budget)) { found = YES; break; }
         }
     } @catch (NSException *e) { found = NO; }
     gHasWhitelistedCached = found;
@@ -163,31 +165,6 @@ static IMP orig_setText = NULL;
 static IMP orig_setAttr = NULL;
 static IMP orig_setTitle = NULL;
 static IMP orig_didMoveToWindow = NULL;
-
-// 标题钩子只装到三控制器类自身，不替换全局 UIViewController。
-// 三控制器都继承自同一基类，原始 setTitle: IMP 相同，共享一份 orig 即可。
-static Class sTitleHooked[kClassCacheCap];
-static size_t sTitleHookedCount = 0;
-static os_unfair_lock sTitleLock = OS_UNFAIR_LOCK_INIT;
-
-static void AttachTitleHook(Class cls) {
-    if (!cls) return;
-    os_unfair_lock_lock(&sTitleLock);
-    for (size_t i = 0; i < sTitleHookedCount; i++) {
-        if (sTitleHooked[i] == cls) { os_unfair_lock_unlock(&sTitleLock); return; }
-    }
-    SEL sel = @selector(setTitle:);
-    Method mt = class_getInstanceMethod(cls, sel);
-    const char *types = mt ? method_getTypeEncoding(mt) : "v@:@";
-    // 在子类自身方法列表建独立条目，不替换继承来的父类 Method；orig 只取一次：子类自带实现
-    // 用它，否则回退父类继承实现。避免第二次挂载把共享 orig 覆盖成钩子自身，转发时递归卡死。
-    IMP old = class_replaceMethod(cls, sel, (IMP)zh_setTitle, types);
-    if (!orig_setTitle) {
-        orig_setTitle = old ?: class_getMethodImplementation(class_getSuperclass(cls), sel);
-    }
-    if (sTitleHookedCount < kClassCacheCap) sTitleHooked[sTitleHookedCount++] = cls;
-    os_unfair_lock_unlock(&sTitleLock);
-}
 
 // 控制器导航标题（setTitle:），白名单按控制器类名精确匹配，不沿 responder 链
 static void zh_setTitle(id self, SEL _cmd, NSString *t) {
@@ -335,6 +312,12 @@ static void SafariX_CN_Init(void) {
         }
     }
 
-    // 标题钩子完全惰性：constructor 阶段 PreferenceBundle 控制器类尚未注册，全量扫类纯属
-    // 空跑并冷填缓存。首次在页面见到目标类时，由 WhitelistedClass 命中后补挂到该类自身。
+    // 标题钩子挂到 UIViewController：控制器在视图加载 / 推入导航前就会设标题，局部惰性挂载
+    // 会错过这次设置时机导致标题漏翻。入口仍由 WhitelistedClass 精确白名单短路，非白名单
+    // 控制器原样转发 orig，不做翻译。
+    Class vc = objc_getClass("UIViewController");
+    if (vc) {
+        Method mt = class_getInstanceMethod(vc, @selector(setTitle:));
+        if (mt) orig_setTitle = method_setImplementation(mt, (IMP)zh_setTitle);
+    }
 }

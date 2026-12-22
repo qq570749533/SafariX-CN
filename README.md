@@ -9,7 +9,7 @@
 
 ## 定位
 - 白名单仅精确匹配三个控制器：`SFXButtonsListController`（底部按钮）、`SFXMLTButtonsListController`（多功能按钮）、`SFXButtonDetailController`（按钮详情）；其余 SafariX 页面与系统页一律不碰。
-- 挂钩面：`UILabel` 的 `setText:/setAttributedText:/didMoveToWindow:` 保留全局挂钩（拦截列表行文字的唯一入口），入口经进程级闸门 + 三控制器精确匹配硬短路；`setTitle:` 不替换全局 `UIViewController`，惰性用 `class_replaceMethod` 装到三控制器类自身方法条目。
+- 挂钩面：`UILabel` 的 `setText:/setAttributedText:/didMoveToWindow:` 与 `UIViewController` 的 `setTitle:` 走全局挂钩，入口经进程级闸门 + 三控制器精确匹配硬短路，非白名单控制器 / 视图原样转发 orig。
 - **只换显示层英文**；字典 key、偏好键、图标名、配置持久化值保留英文，匹配 / 派发 / 回读不因翻译断裂。
 - 本包**不含上游 SafariX 主插件本体**，需先安装上游原包；本仓库只编译自有汉化 hook。
 
@@ -36,6 +36,10 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COM
 - SF Symbol 图标名；类名 / 选择子 / 通知名 / URL / 字体 / 协议前缀。
 
 ## 变更记录
+- 1.0-12（修复标题漏翻 + 插件列表卡顿）：
+  - 修复 1.0-11 标题漏翻：局部惰性挂载会错过控制器设标题的时机——标题在视图加载 / 推入导航前就已设置，钩子后挂上去拦不到那次 `setTitle:`，多功能按钮标题保持英文。恢复 `setTitle:` 全局挂 `UIViewController`（与 1.0-9 已验证基线一致），入口仍由 `WhitelistedClass` 精确白名单短路，非白名单控制器原样转发 orig。
+  - 闸门遍历减负：整棵 VC / 视图树遍历加 160 节点预算上限，插件分类这类多层大树不再被全量遍历长时间阻塞主线程；预算耗尽即按未命中处理，不影响三控制器链路的定向翻译。
+  - 复核无探针 / 日志 / 文件写残留；词表仍固定 29 条。
 - 1.0-11（修复多功能按钮页卡住 + 首帧减负）：
   - 修复 1.0-10 回归：`AttachTitleHook` 原用 `method_setImplementation` 作用于 `class_getInstanceMethod` 返回的继承父类 Method，第二次挂载时共享 `orig_setTitle` 被覆盖成钩子自身，转发进入递归、主线程卡住（多功能按钮控制器恰好中招，其它页正常）。改为 `class_replaceMethod` 在子类自身方法列表建独立条目，不碰父类 Method；`orig` 只初始化一次（子类自带实现用它，否则回退父类继承实现）。
   - 去掉 constructor 阶段的全量 `objc_copyClassList` 扫描预挂：PreferenceBundle 控制器类此时尚未注册，扫描纯属空跑并冷填缓存，是首帧进页滑动卡一下的来源之一；标题钩子改为完全惰性，首次在页面见到目标类时由白名单命中后补挂。
