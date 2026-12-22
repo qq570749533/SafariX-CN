@@ -15,18 +15,11 @@
 static NSDictionary *gMap = nil;
 
 // ===== 诊断日志（1.0-8-diag）：记录闸门/响应链上真实类名与判定结果，回传后据此精修白名单 =====
-static NSMutableSet *gLogged = nil;
-static os_unfair_lock gLogLock = OS_UNFAIR_LOCK_INIT;
-
+// 非 ARC：不持有任何全局可变 ObjC 集合，全部用局部对象，避免 autorelease pool 排空后悬垂访问。
 static void DbgLog(NSString *tag, NSString *detail) {
     if (!detail) detail = @"";
+    if (!tag) tag = @"";
     NSString *line = [NSString stringWithFormat:@"[%@] %@\n", tag, detail];
-    os_unfair_lock_lock(&gLogLock);
-    if (!gLogged) gLogged = [NSMutableSet set];
-    BOOL dup = [gLogged containsObject:line];
-    if (!dup) [gLogged addObject:line];
-    os_unfair_lock_unlock(&gLogLock);
-    if (dup) return;
     @try {
         NSString *p = @"/var/mobile/Library/Preferences/SFXCN-diag.log";
         NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
@@ -84,9 +77,13 @@ static BOOL WhitelistedClass(Class cls) {
 
     // 未命中：锁外取类名（NSStringFromClass 可能触发 +initialize，不在持锁时调用）
     NSString *name = NSStringFromClass(cls);
-    BOOL ok = [AllowedControllerNames() containsObject:name];
-    // 诊断：同时算前缀判定，对比集合版漏掉了哪些前缀类
-    BOOL prefixOk = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
+    BOOL ok = NO;
+    BOOL prefixOk = NO;
+    if (name.length > 0) {
+        ok = [AllowedControllerNames() containsObject:name];
+        // 诊断：同时算前缀判定，对比集合版漏掉了哪些前缀类
+        prefixOk = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
+    }
     DbgLog(@"cls", [NSString stringWithFormat:@"name=%@ set=%d prefix=%d", name, ok, prefixOk]);
 
     os_unfair_lock_lock(&sClsLock);
