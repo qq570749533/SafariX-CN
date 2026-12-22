@@ -48,7 +48,8 @@ static NSString *Zh(NSString *s) {
 static NSSet *AllowedControllerNames(void) {
     static NSSet *s = nil;
     if (!s) {
-        s = [NSSet setWithObjects:
+        // 非 ARC：alloc/init 由静态引用持有并保活，不用 autorelease 集合，避免 pool 排空后悬垂。
+        s = [[NSSet alloc] initWithObjects:
              @"SFXButtonsListController",
              @"SFXMLTButtonsListController",
              @"SFXButtonDetailController", nil];
