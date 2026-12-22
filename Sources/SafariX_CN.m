@@ -14,25 +14,6 @@
 
 static NSDictionary *gMap = nil;
 
-// ===== 诊断日志（1.0-8-diag）：记录闸门/响应链上真实类名与判定结果，回传后据此精修白名单 =====
-// 非 ARC：不持有任何全局可变 ObjC 集合，全部用局部对象，避免 autorelease pool 排空后悬垂访问。
-static void DbgLog(NSString *tag, NSString *detail) {
-    if (!detail) detail = @"";
-    if (!tag) tag = @"";
-    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", tag, detail];
-    @try {
-        NSString *p = @"/var/mobile/Library/Preferences/SFXCN-diag.log";
-        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
-        if (fh) {
-            [fh seekToEndOfFile];
-            [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-            [fh closeFile];
-        } else {
-            [line writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        }
-    } @catch (NSException *e) {}
-}
-
 // 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文
 static NSString *Zh(NSString *s) {
     if (![s isKindOfClass:[NSString class]] || s.length == 0) return s;
@@ -48,8 +29,7 @@ static NSString *Zh(NSString *s) {
 static NSSet *AllowedControllerNames(void) {
     static NSSet *s = nil;
     if (!s) {
-        // 非 ARC：alloc/init 由静态引用持有并保活，不用 autorelease 集合，避免 pool 排空后悬垂。
-        s = [[NSSet alloc] initWithObjects:
+        s = [NSSet setWithObjects:
              @"SFXButtonsListController",
              @"SFXMLTButtonsListController",
              @"SFXButtonDetailController", nil];
@@ -78,14 +58,7 @@ static BOOL WhitelistedClass(Class cls) {
 
     // 未命中：锁外取类名（NSStringFromClass 可能触发 +initialize，不在持锁时调用）
     NSString *name = NSStringFromClass(cls);
-    BOOL ok = NO;
-    BOOL prefixOk = NO;
-    if (name.length > 0) {
-        ok = [AllowedControllerNames() containsObject:name];
-        // 诊断：同时算前缀判定，对比集合版漏掉了哪些前缀类
-        prefixOk = [name hasPrefix:@"SFX"] || [name hasPrefix:@"SafariX"];
-    }
-    DbgLog(@"cls", [NSString stringWithFormat:@"name=%@ set=%d prefix=%d", name, ok, prefixOk]);
+    BOOL ok = [AllowedControllerNames() containsObject:name];
 
     os_unfair_lock_lock(&sClsLock);
     // 双检：并发下同一类可能已被别的线程写入
@@ -120,8 +93,6 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
         if ([seen containsObject:vc]) return NO;
         [seen addObject:vc];
     }
-    DbgLog(@"tree", [NSString stringWithFormat:@"vc=%@ loaded=%d",
-                     NSStringFromClass([vc class]), [vc isViewLoaded]]);
     if (WhitelistedClass([vc class])) return YES;
     if ([vc isViewLoaded]) {
         UIView *root = vc.view;
@@ -158,7 +129,6 @@ static BOOL CurrentWindowHasWhitelisted(void) {
     } @catch (NSException *e) { found = NO; }
     gHasWhitelistedCached = found;
     gHasWhitelistedAt = now;
-    DbgLog(@"gate", [NSString stringWithFormat:@"found=%d", found]);
     return found;
 }
 
@@ -166,26 +136,13 @@ static BOOL CurrentWindowHasWhitelisted(void) {
 // 链长加上限，避免异常 responder 环把主线程卡死。
 static BOOL InWhitelist(id view) {
     // 闸门：当前可见层级里没有任何白名单类，直接放行原文，不走 responder 链。
-    BOOL gate = CurrentWindowHasWhitelisted();
-    if (!gate) {
-        DbgLog(@"chain", [NSString stringWithFormat:@"self=%@ gate=NO",
-                         NSStringFromClass([view class])]);
-        return NO;
-    }
-    NSMutableArray *chain = [NSMutableArray array];
+    if (!CurrentWindowHasWhitelisted()) return NO;
     id r = view;
     int depth = 0;
     while (r && depth++ < 48) {
-        [chain addObject:NSStringFromClass([r class])];
-        if (WhitelistedClass([r class])) {
-            DbgLog(@"chain", [NSString stringWithFormat:@"HIT  %@",
-                             [chain componentsJoinedByString:@" > "]]);
-            return YES;
-        }
+        if (WhitelistedClass([r class])) return YES;
         r = NextResponder(r);
     }
-    DbgLog(@"chain", [NSString stringWithFormat:@"MISS %@",
-                     [chain componentsJoinedByString:@" > "]]);
     return NO;
 }
 
@@ -349,11 +306,4 @@ static void SafariX_CN_Init(void) {
         Method mt = class_getInstanceMethod(vc, @selector(setTitle:));
         if (mt) orig_setTitle = method_setImplementation(mt, (IMP)zh_setTitle);
     }
-
-    // 诊断：清掉上次旧日志，本次复现记录保持干净
-    @try {
-        [[NSFileManager defaultManager] removeItemAtPath:
-            @"/var/mobile/Library/Preferences/SFXCN-diag.log" error:nil];
-    } @catch (NSException *e) {}
-    DbgLog(@"init", @"SafariX_CN diag loaded");
 }
