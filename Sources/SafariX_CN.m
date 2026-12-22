@@ -62,8 +62,6 @@ static BOOL WhitelistedClass(Class cls) {
         for (size_t i = 0; i < kAllowedCount; i++) {
             if (strcmp(name, kAllowedControllers[i]) == 0) { ok = YES; break; }
         }
-        // 前缀兜底：SafariX 自有控制器/Cell 均带 SFX / SafariX 前缀，避免子类或别名漏译。
-        if (!ok && (strncmp(name, "SFX", 3) == 0 || strncmp(name, "SafariX", 7) == 0)) ok = YES;
     }
 
     os_unfair_lock_lock(&sClsLock);
@@ -160,7 +158,7 @@ static IMP orig_setAttr = NULL;
 static IMP orig_setTitle = NULL;
 static IMP orig_didMoveToWindow = NULL;
 
-// 控制器导航标题（setTitle:），白名单按控制器类名前缀，不沿 responder 链
+// 控制器导航标题（setTitle:），白名单按控制器类名精确匹配，不沿 responder 链
 static void zh_setTitle(id self, SEL _cmd, NSString *t) {
     if (sHookDepth || !WhitelistedClass([self class])) {
         ((void (*)(id, SEL, NSString *))orig_setTitle)(self, _cmd, t);
