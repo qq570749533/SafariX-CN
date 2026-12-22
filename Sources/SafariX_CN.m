@@ -70,9 +70,58 @@ static id NextResponder(id o) {
     return ((id (*)(id, SEL))objc_msgSend)(o, @selector(nextResponder));
 }
 
+// 进程级闸门：当前可见窗口层级内是否存在任一白名单类（SafariX 控制器/Cell）。
+// 结果 0.1s 内复用；整页都不是白名单时，InWhitelist 直接短路，不再沿每个视图的 responder 链遍历。
+static BOOL gHasWhitelistedCached = NO;
+static CFAbsoluteTime gHasWhitelistedAt = 0;
+
+static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen) {
+    if (!vc) return NO;
+    if (seen) {
+        if ([seen containsObject:vc]) return NO;
+        [seen addObject:vc];
+    }
+    if (WhitelistedClass([vc class])) return YES;
+    if ([vc isViewLoaded]) {
+        UIView *root = vc.view;
+        if (root && WhitelistedClass([root class])) return YES;
+        if (root) {
+            for (UIView *sv in root.subviews) {
+                if (WhitelistedClass([sv class])) return YES;
+            }
+        }
+    }
+    if ([vc respondsToSelector:@selector(presentedViewController)] &&
+        HasWhitelistedInTree(vc.presentedViewController, seen)) return YES;
+    if ([vc respondsToSelector:@selector(childViewControllers)])
+        for (id c in vc.childViewControllers)
+            if (HasWhitelistedInTree(c, seen)) return YES;
+    if ([vc respondsToSelector:@selector(viewControllers)])
+        for (id c in vc.viewControllers)
+            if (HasWhitelistedInTree(c, seen)) return YES;
+    return NO;
+}
+
+static BOOL CurrentWindowHasWhitelisted(void) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (gHasWhitelistedCached && now - gHasWhitelistedAt < 0.1) return gHasWhitelistedCached;
+    BOOL found = NO;
+    @try {
+        UIApplication *app = [UIApplication sharedApplication];
+        for (UIWindow *w in app.windows) {
+            if (HasWhitelistedInTree(w.rootViewController, [NSMutableSet set])) { found = YES; break; }
+        }
+    } @catch (NSException *e) { found = NO; }
+    gHasWhitelistedCached = found;
+    gHasWhitelistedAt = now;
+    return found;
+}
+
 // 视图自身也纳入判断：Cell 自身即白名单类，从 nextResponder 起链会漏掉它。
 // 链长加上限，避免异常 responder 环把主线程卡死。
 static BOOL InWhitelist(id view) {
+    // 闸门：当前可见层级里没有任何白名单类，直接放行原文，不走 responder 链。
+    if (!CurrentWindowHasWhitelisted()) return NO;
     id r = view;
     int depth = 0;
     while (r && depth++ < 48) {
