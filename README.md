@@ -8,13 +8,13 @@
 - 架构：`iphoneos-arm64e` 单切片（新 ptrauth ABI）；压缩：xz（control.tar.xz / data.tar.xz）
 
 ## 定位
-- 运行时 hook `UILabel setText:/setAttributedText:/didMoveToWindow:` 与 `UIViewController setTitle:`，白名单仅 `SFX*` / `SafariX*` 自有控制器与 Cell。
+- 运行时 hook `UILabel setText:/setAttributedText:/didMoveToWindow:` 与 `UIViewController setTitle:`，白名单仅精确匹配三个控制器：`SFXButtonsListController`（底部按钮）、`SFXMLTButtonsListController`（多功能按钮）、`SFXButtonDetailController`（按钮详情）；其余 SafariX 页面与系统页一律不碰。
 - **只换显示层英文**；字典 key、偏好键、图标名、配置持久化值保留英文，匹配 / 派发 / 回读不因翻译断裂。
 - 本包**不含上游 SafariX 主插件本体**，需先安装上游原包；本仓库只编译自有汉化 hook。
 
 ## 工程结构
 ```
-Sources/SafariX_CN.m      # hook 实现 + gMap 映射表（33 条）
+Sources/SafariX_CN.m      # hook 实现 + gMap 映射表（29 条）
 SafariX_CN.plist          # MS 注入过滤：仅 com.apple.Preferences（设置面板；浏览器文案由主插件处理）
 Makefile                  # theos tweak 工程
 control                   # 包元数据

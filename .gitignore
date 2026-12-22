@@ -5,3 +5,5 @@ packages/
 *.o
 .DS_Store
 __pycache__/
+
+.git-old-backup/
