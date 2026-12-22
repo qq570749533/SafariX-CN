@@ -1,11 +1,12 @@
-// SafariX_CN v3 —— 定向显示层汉化（仅 SafariX 自有控制器/Cell，不做全局汉化）
+// SafariX_CN —— 定向显示层汉化（仅 SafariX 三控制器链路，不做全局汉化）
 // 纯 C / objc runtime，无分类、无 substrate。
 // 只在显示层把英文按钮名映射为中文；字典 key、偏好键、图标名、配置持久化值仍保留英文，
 // 匹配/派发/回读不因翻译断裂。
 //
-// v3 修复「偶尔进插件列表空白」：取消 drawRect: 里的写回（在绘制中 setText 会持续置
-// needsDisplay 形成重绘自激，绘制被取消时整行就不画），改为只写一次、值不变就不写；
-// 白名单判定改用类指针缓存 + 锁，去掉多线程争用 NSMutableDictionary 的隐患。
+// 挂钩面：UILabel 的 setText:/setAttributedText:/didMoveToWindow: 保留全局挂钩（拦截列表行
+// 文字的唯一入口），入口经进程级闸门 + 三控制器精确匹配硬短路；setTitle: 不再替换全局
+// UIViewController，只惰性装到三控制器类自身。白名单判定用类指针缓存 + 锁，纯 C 字符串
+// 比较，不分配 NSSet/NSString 集合。
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -43,6 +44,9 @@ static BOOL sClsVals[kClassCacheCap];
 static size_t sClsCount = 0;
 static os_unfair_lock sClsLock = OS_UNFAIR_LOCK_INIT;
 
+static void zh_setTitle(id self, SEL _cmd, NSString *t);
+static void AttachTitleHook(Class cls);
+
 static BOOL WhitelistedClass(Class cls) {
     if (!cls) return NO;
     os_unfair_lock_lock(&sClsLock);
@@ -79,6 +83,8 @@ static BOOL WhitelistedClass(Class cls) {
         sClsCount++;
     }
     os_unfair_lock_unlock(&sClsLock);
+    // 命中目标控制器：锁外惰性把标题钩子装到该类自身（幂等）
+    if (ok) AttachTitleHook(cls);
     return ok;
 }
 
@@ -157,6 +163,24 @@ static IMP orig_setText = NULL;
 static IMP orig_setAttr = NULL;
 static IMP orig_setTitle = NULL;
 static IMP orig_didMoveToWindow = NULL;
+
+// 标题钩子只装到三控制器类自身，不替换全局 UIViewController。
+// 三控制器都继承自同一基类，原始 setTitle: IMP 相同，共享一份 orig 即可。
+static Class sTitleHooked[kClassCacheCap];
+static size_t sTitleHookedCount = 0;
+static os_unfair_lock sTitleLock = OS_UNFAIR_LOCK_INIT;
+
+static void AttachTitleHook(Class cls) {
+    if (!cls) return;
+    os_unfair_lock_lock(&sTitleLock);
+    for (size_t i = 0; i < sTitleHookedCount; i++) {
+        if (sTitleHooked[i] == cls) { os_unfair_lock_unlock(&sTitleLock); return; }
+    }
+    Method mt = class_getInstanceMethod(cls, @selector(setTitle:));
+    if (mt) orig_setTitle = method_setImplementation(mt, (IMP)zh_setTitle);
+    if (sTitleHookedCount < kClassCacheCap) sTitleHooked[sTitleHookedCount++] = cls;
+    os_unfair_lock_unlock(&sTitleLock);
+}
 
 // 控制器导航标题（setTitle:），白名单按控制器类名精确匹配，不沿 responder 链
 static void zh_setTitle(id self, SEL _cmd, NSString *t) {
@@ -304,10 +328,14 @@ static void SafariX_CN_Init(void) {
         }
     }
 
-    // 控制器导航标题（setTitle:），覆盖 UILabel 链路未拦截的大标题
-    Class vc = objc_getClass("UIViewController");
-    if (vc) {
-        Method mt = class_getInstanceMethod(vc, @selector(setTitle:));
-        if (mt) orig_setTitle = method_setImplementation(mt, (IMP)zh_setTitle);
+    // 标题钩子只挂三控制器类自身：constructor 阶段已加载的直接挂；未加载的等首次在页面里
+    // 见到时由 WhitelistedClass 惰性补挂。不再替换全局 UIViewController。
+    unsigned int clsCount = 0;
+    Class *classes = objc_copyClassList(&clsCount);
+    if (classes) {
+        for (int i = 0; i < clsCount; i++) {
+            if (WhitelistedClass(classes[i])) AttachTitleHook(classes[i]);
+        }
+        free(classes);
     }
 }
