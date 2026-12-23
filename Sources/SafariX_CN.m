@@ -144,7 +144,7 @@ static BOOL CurrentWindowHasWhitelisted(void) {
     return found;
 }
 
-// 视图自身也纳入判断：Cell 自身即白名单类，从 nextResponder 起链会漏掉它。
+// 视图自身也纳入判断：先查自身类是否命中白名单，再从 nextResponder 上链，避免起点漏掉自身。
 // 链长加上限，避免异常 responder 环把主线程卡死。
 static BOOL InWhitelist(id view) {
     // 闸门：当前可见层级里没有任何白名单类，直接放行原文，不走 responder 链。
