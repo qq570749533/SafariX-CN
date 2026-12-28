@@ -15,21 +15,12 @@
 
 static NSDictionary *gMap = nil;
 
-// 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文。
-// 快筛：词表最长键 27 字符（"Request Desktop/Mobile Site"），超长串不可能命中；
-// 只有首尾确有空白时才分配裁剪串，普通文案零分配直查字典。
-#define kZhMaxKeyLen 27
+// 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文
 static NSString *Zh(NSString *s) {
     if (![s isKindOfClass:[NSString class]] || s.length == 0) return s;
     NSString *hit = gMap[s];
     if (hit) return hit;
-    NSUInteger len = s.length;
-    if (len > kZhMaxKeyLen + 8) return s;   // 容忍少量首尾空白，超出必不命中
-    static NSCharacterSet *wsSet = nil;
-    if (!wsSet) wsSet = [[NSCharacterSet whitespaceAndNewlineCharacterSet] retain];
-    if (![wsSet characterIsMember:[s characterAtIndex:0]] &&
-        ![wsSet characterIsMember:[s characterAtIndex:len - 1]]) return s;
-    NSString *t = [s stringByTrimmingCharactersInSet:wsSet];
+    NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (t.length && ![t isEqualToString:s]) return gMap[t] ?: s;
     return s;
 }
@@ -137,15 +128,9 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen, int *
     return NO;
 }
 
-// 正负结果都缓存 0.1s：旧写法只缓存正结果，非白名单页面每个 UILabel setText
-// 都重扫一遍 VC 树（至 160 节点 + 集合分配）。失效时机：TTL 到期即重扫；页面切换
-// （push/present）后最迟 0.1s 内闸门刷新，切换瞬间新页面首批 setText 若落在旧负
-// 缓存窗内会漏翻，由 didMoveToWindow 兜底补翻（其文本命中判定已前置、且挂载时机
-// 通常晚于切换动画，届时缓存多已过期）。正结果过期同理，最多多走 0.1s responder 链。
-static BOOL gHasWhitelistedValid = NO;
 static BOOL CurrentWindowHasWhitelisted(void) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (gHasWhitelistedValid && now - gHasWhitelistedAt < 0.1) return gHasWhitelistedCached;
+    if (gHasWhitelistedCached && now - gHasWhitelistedAt < 0.1) return gHasWhitelistedCached;
     BOOL found = NO;
     @try {
         UIApplication *app = [UIApplication sharedApplication];
@@ -155,7 +140,6 @@ static BOOL CurrentWindowHasWhitelisted(void) {
         }
     } @catch (NSException *e) { found = NO; }
     gHasWhitelistedCached = found;
-    gHasWhitelistedValid = YES;
     gHasWhitelistedAt = now;
     return found;
 }
@@ -199,13 +183,12 @@ static void zh_setTitle(id self, SEL _cmd, NSString *t) {
 }
 
 static void zh_setText(id self, SEL _cmd, NSString *t) {
-    // 文本命中前置：词表只有 29 条，未命中（绝大多数 setText）零 VC 树/responder 遍历。
-    if (sHookDepth || ![t isKindOfClass:[NSString class]]) {
+    if (sHookDepth || ![t isKindOfClass:[NSString class]] || !InWhitelist(self)) {
         ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
         return;
     }
     NSString *n = Zh(t);
-    if (!n || n == t || [n isEqualToString:t] || !InWhitelist(self)) {
+    if (!n || n == t || [n isEqualToString:t]) {
         ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
         return;
     }
@@ -228,14 +211,17 @@ static BOOL HasAttachment(NSAttributedString *t) {
 }
 
 static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
-    if (sHookDepth || ![t isKindOfClass:[NSAttributedString class]] || t.length == 0) {
+    if (sHookDepth || ![t isKindOfClass:[NSAttributedString class]] || t.length == 0 || !InWhitelist(self)) {
         ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
         return;
     }
-    // 文本命中前置，未命中不查附件、不走 VC 树。
+    if (HasAttachment(t)) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+        return;
+    }
     NSString *o = t.string;
     NSString *n = Zh(o);
-    if (!n || [n isEqualToString:o] || !InWhitelist(self) || HasAttachment(t)) {
+    if (!n || [n isEqualToString:o]) {
         ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
         return;
     }
@@ -253,11 +239,11 @@ static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
 static Class gUILabelClass = Nil;
 
 static void zh_didMoveToWindow(id self, SEL _cmd) {
-    if (!sHookDepth && gUILabelClass && [self isKindOfClass:gUILabelClass]) {
+    if (!sHookDepth && gUILabelClass && [self isKindOfClass:gUILabelClass] && InWhitelist(self)) {
         NSString *cur = ((NSString * (*)(id, SEL))objc_msgSend)(self, @selector(text));
         if ([cur isKindOfClass:[NSString class]] && cur.length) {
             NSString *zh = Zh(cur);
-            if (zh && ![zh isEqualToString:cur] && InWhitelist(self)) {
+            if (zh && ![zh isEqualToString:cur]) {
                 sHookDepth++;
                 ((void (*)(id, SEL, NSString *))objc_msgSend)(self, @selector(setText:), zh);
                 sHookDepth--;
