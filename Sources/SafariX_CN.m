@@ -147,6 +147,9 @@ static BOOL CurrentWindowHasWhitelisted(void) {
 // 视图自身也纳入判断：先查自身类是否命中白名单，再从 nextResponder 上链，避免起点漏掉自身。
 // 链长加上限，避免异常 responder 环把主线程卡死。
 static BOOL InWhitelist(id view) {
+    // 非主线程守卫：闸门要遍历 UIApplication.windows / VC 树且缓存无锁，
+    // 后台线程 setText: 时直接放行原文，绝不在非主线程碰 UIKit 层级。
+    if (![NSThread isMainThread]) return NO;
     // 闸门：当前可见层级里没有任何白名单类，直接放行原文，不走 responder 链。
     if (!CurrentWindowHasWhitelisted()) return NO;
     id r = view;
