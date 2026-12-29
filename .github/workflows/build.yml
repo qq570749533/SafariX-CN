@@ -66,8 +66,8 @@ jobs:
       - name: 组装 staging 并重签
         run: |
           set -euo pipefail
-          DYLIB=$(find .theos/obj -name 'SafariX_CN.dylib' -path '*arm64e*' | head -1)
-          [ -n "$DYLIB" ] || DYLIB=$(find .theos/obj -name 'SafariX_CN.dylib' | head -1)
+          DYLIB=$(find .theos/obj -name 'SafariX_CN.dylib' -path '*arm64e*' -not -path '*.dSYM/*' | head -1)
+          [ -n "$DYLIB" ] || DYLIB=$(find .theos/obj -name 'SafariX_CN.dylib' -not -path '*.dSYM/*' | head -1)
           echo "DYLIB=$DYLIB"
           [ -n "$DYLIB" ]
           lipo -info "$DYLIB"
