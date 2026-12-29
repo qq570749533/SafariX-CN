@@ -19,12 +19,13 @@ Sources/SafariX_CN.m      # hook 实现 + gMap 映射表（29 条）
 SafariX_CN.plist          # MS 注入过滤：仅 com.apple.Preferences（设置面板；浏览器文案由主插件处理）
 Makefile                  # theos tweak 工程
 control                   # 包元数据
-.github/workflows/build.yml # macOS CI：theos + iPhoneOS16.5.sdk + make package
+.github/workflows/build.yml # macOS CI：macos-15-intel 免 brew，theos + iPhoneOS16.5.sdk + pack-deb.sh
 ```
 
 ## 本地编译（需 macOS / Xcode 或完整 theos 工具链）
 ```bash
-make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COMPRESSION_TYPE=xz
+make FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide TARGET_CODESIGN=codesign "TARGET_CODESIGN_FLAGS=-f -s -"
+# 组装 staging 后：STAGE_DIR=build_pkg sh scripts/pack-deb.sh
 ```
 产物在 `./packages/`。
 
@@ -36,6 +37,7 @@ make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide THEOS_PLATFORM_DEB_COM
 - SF Symbol 图标名；类名 / 选择子 / 通知名 / URL / 字体 / 协议前缀。
 
 ## 变更记录
+- 1.0-13（P1 性能）：闸门负结果同样缓存 0.1s，非白名单页面滚动不再每条 setText 重扫 VC 树；文本命中判定前置，未命中词表零遍历；非主线程直接转发。CI 改 macos-15-intel 免 brew（codesign + pack-deb.sh）。
 - 1.0-12（修复标题漏翻 + 插件列表卡顿）：
   - 修复 1.0-11 标题漏翻：局部惰性挂载会错过控制器设标题的时机——标题在视图加载 / 推入导航前就已设置，钩子后挂上去拦不到那次 `setTitle:`，多功能按钮标题保持英文。恢复 `setTitle:` 全局挂 `UIViewController`（与 1.0-9 已验证基线一致），入口仍由 `WhitelistedClass` 精确白名单短路，非白名单控制器原样转发 orig。
   - 闸门遍历减负：整棵 VC / 视图树遍历加 160 节点预算上限，插件分类这类多层大树不再被全量遍历长时间阻塞主线程；预算耗尽即按未命中处理，不影响三控制器链路的定向翻译。
