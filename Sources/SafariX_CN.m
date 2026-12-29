@@ -15,23 +15,14 @@
 
 static NSDictionary *gMap = nil;
 
-// 文本命中判定前置：绝大多数标签文案不在 29 条表内，先精确查表，未命中直接转发，
-// 零 VC 树 / responder 链遍历。命中返回译文，未命中返回 nil（与原文指针区分）。
-// 首尾带空白时才补一次裁剪匹配，避免每条文案都分配裁剪串。
-static NSString *ZhHit(NSString *s) {
-    if (![s isKindOfClass:[NSString class]] || s.length == 0) return nil;
+// 去首尾空白后再查表：标签文案常带前后空格/换行，直查未命中时补一次裁剪匹配；未命中保留原文
+static NSString *Zh(NSString *s) {
+    if (![s isKindOfClass:[NSString class]] || s.length == 0) return s;
     NSString *hit = gMap[s];
     if (hit) return hit;
-    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    if (![ws characterIsMember:[s characterAtIndex:0]] &&
-        ![ws characterIsMember:[s characterAtIndex:s.length - 1]]) return nil;
-    NSString *t = [s stringByTrimmingCharactersInSet:ws];
-    if (t.length && ![t isEqualToString:s]) return gMap[t];
-    return nil;
-}
-
-static NSString *Zh(NSString *s) {
-    return ZhHit(s) ?: s;
+    NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (t.length && ![t isEqualToString:s]) return gMap[t] ?: s;
+    return s;
 }
 
 // 仅放行「底部按钮」配置链路控制器：底部按钮列表、多功能按钮列表、按钮详情/配色。
@@ -100,20 +91,19 @@ static id NextResponder(id o) {
 // 进程级闸门：当前可见窗口层级内是否存在任一白名单类（SafariX 控制器/Cell）。
 // 结果 0.1s 内复用；整页都不是白名单时，InWhitelist 直接短路，不再沿每个视图的 responder 链遍历。
 static BOOL gHasWhitelistedCached = NO;
-static BOOL gHasWhitelistedValid = NO;
 static CFAbsoluteTime gHasWhitelistedAt = 0;
 
 // 单次闸门遍历的节点预算：插件分类这类多层 VC / 视图树很大，主线程全量遍历会整页卡住；
 // 预算耗尽即停止并按未命中处理，标题 / 行文字的定向翻译不依赖这次遍历兜底。
 #define kTreeBudget 160
 
-// seen 用栈上指针小数组（容量=预算），不再每窗分配 NSMutableSet。
-static BOOL HasWhitelistedInTree(UIViewController *vc, UIViewController **seen,
-                                 int *seenCount, int *budget) {
+static BOOL HasWhitelistedInTree(UIViewController *vc, NSMutableSet *seen, int *budget) {
     if (!vc || !budget || *budget <= 0) return NO;
     (*budget)--;
-    for (int i = 0; i < *seenCount; i++) if (seen[i] == vc) return NO;
-    if (*seenCount < kTreeBudget) seen[(*seenCount)++] = vc;
+    if (seen) {
+        if ([seen containsObject:vc]) return NO;
+        [seen addObject:vc];
+    }
     if (WhitelistedClass([vc class])) return YES;
     if ([vc isViewLoaded]) {
         UIView *root = vc.view;
@@ -125,36 +115,31 @@ static BOOL HasWhitelistedInTree(UIViewController *vc, UIViewController **seen,
         }
     }
     if ([vc respondsToSelector:@selector(presentedViewController)] &&
-        HasWhitelistedInTree(vc.presentedViewController, seen, seenCount, budget)) return YES;
+        HasWhitelistedInTree(vc.presentedViewController, seen, budget)) return YES;
     if ([vc respondsToSelector:@selector(childViewControllers)])
         for (id c in vc.childViewControllers)
-            if (HasWhitelistedInTree(c, seen, seenCount, budget)) return YES;
+            if (HasWhitelistedInTree(c, seen, budget)) return YES;
     // viewControllers 仅导航/标签控制器实现；基类指针上用 objc_msgSend 发送，避开编译期选择器校验。
     if ([vc respondsToSelector:@selector(viewControllers)]) {
         NSArray *vcs = ((NSArray * (*)(id, SEL))objc_msgSend)(vc, @selector(viewControllers));
         for (id c in vcs)
-            if (HasWhitelistedInTree(c, seen, seenCount, budget)) return YES;
+            if (HasWhitelistedInTree(c, seen, budget)) return YES;
     }
     return NO;
 }
 
 static BOOL CurrentWindowHasWhitelisted(void) {
-    // 正负结果都缓存 0.1s：非白名单页面（设置绝大多数页面）滚动时不再每条
-    // setText: 都重扫 VC 树。只在主线程调用（入口已守卫），缓存无需加锁。
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (gHasWhitelistedValid && now - gHasWhitelistedAt < 0.1) return gHasWhitelistedCached;
+    if (gHasWhitelistedCached && now - gHasWhitelistedAt < 0.1) return gHasWhitelistedCached;
     BOOL found = NO;
     @try {
         UIApplication *app = [UIApplication sharedApplication];
         int budget = kTreeBudget;
-        UIViewController *seen[kTreeBudget];
-        int seenCount = 0;
         for (UIWindow *w in app.windows) {
-            if (HasWhitelistedInTree(w.rootViewController, seen, &seenCount, &budget)) { found = YES; break; }
+            if (HasWhitelistedInTree(w.rootViewController, [NSMutableSet set], &budget)) { found = YES; break; }
         }
     } @catch (NSException *e) { found = NO; }
     gHasWhitelistedCached = found;
-    gHasWhitelistedValid = YES;
     gHasWhitelistedAt = now;
     return found;
 }
@@ -198,10 +183,12 @@ static void zh_setTitle(id self, SEL _cmd, NSString *t) {
 }
 
 static void zh_setText(id self, SEL _cmd, NSString *t) {
-    // 非主线程直接转发：闸门要读 app.windows 遍历 VC 树，UIKit 非线程安全。
-    // 文本未命中词表也直接转发，零遍历。
-    NSString *n = (sHookDepth || ![NSThread isMainThread]) ? nil : ZhHit(t);
-    if (!n || !InWhitelist(self)) {
+    if (sHookDepth || ![t isKindOfClass:[NSString class]] || !InWhitelist(self)) {
+        ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
+        return;
+    }
+    NSString *n = Zh(t);
+    if (!n || n == t || [n isEqualToString:t]) {
         ((void (*)(id, SEL, NSString *))orig_setText)(self, _cmd, t);
         return;
     }
@@ -224,12 +211,17 @@ static BOOL HasAttachment(NSAttributedString *t) {
 }
 
 static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
-    NSString *n = nil;
-    if (!sHookDepth && [NSThread isMainThread] &&
-        [t isKindOfClass:[NSAttributedString class]] && t.length) {
-        n = ZhHit(t.string);
+    if (sHookDepth || ![t isKindOfClass:[NSAttributedString class]] || t.length == 0 || !InWhitelist(self)) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+        return;
     }
-    if (!n || !InWhitelist(self) || HasAttachment(t)) {
+    if (HasAttachment(t)) {
+        ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
+        return;
+    }
+    NSString *o = t.string;
+    NSString *n = Zh(o);
+    if (!n || [n isEqualToString:o]) {
         ((void (*)(id, SEL, NSAttributedString *))orig_setAttr)(self, _cmd, t);
         return;
     }
@@ -247,12 +239,11 @@ static void zh_setAttr(id self, SEL _cmd, NSAttributedString *t) {
 static Class gUILabelClass = Nil;
 
 static void zh_didMoveToWindow(id self, SEL _cmd) {
-    if (!sHookDepth && [NSThread isMainThread] && gUILabelClass &&
-        [self isKindOfClass:gUILabelClass]) {
+    if (!sHookDepth && gUILabelClass && [self isKindOfClass:gUILabelClass] && InWhitelist(self)) {
         NSString *cur = ((NSString * (*)(id, SEL))objc_msgSend)(self, @selector(text));
         if ([cur isKindOfClass:[NSString class]] && cur.length) {
-            NSString *zh = ZhHit(cur);
-            if (zh && InWhitelist(self)) {
+            NSString *zh = Zh(cur);
+            if (zh && ![zh isEqualToString:cur]) {
                 sHookDepth++;
                 ((void (*)(id, SEL, NSString *))objc_msgSend)(self, @selector(setText:), zh);
                 sHookDepth--;
