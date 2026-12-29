@@ -103,9 +103,18 @@ jobs:
           ctl=tarfile.open(fileobj=io.BytesIO(members['control.tar.xz'])).extractfile('./control').read().decode()
           print(ctl)
           assert 'iphoneos-arm64e' in ctl
-          names=tarfile.open(fileobj=io.BytesIO(members['data.tar.xz'])).getnames()
+          assert '\n\n' not in ctl.strip(), 'control has blank line'
+          dtar=tarfile.open(fileobj=io.BytesIO(members['data.tar.xz']))
+          names=dtar.getnames()
           print(names)
           assert any(n.endswith('.dylib') for n in names)
+          dyl=[n for n in names if n.endswith('SafariX_CN.dylib')][0]
+          blob=dtar.extractfile(dyl).read()
+          import struct
+          magic,filetype=struct.unpack('<II',blob[:4]+blob[12:16])
+          print('dylib bytes',len(blob),'magic',hex(magic),'filetype',filetype)
+          assert magic==0xfeedfacf and filetype==6, 'not a real dylib (dSYM?)'
+          assert len(blob)>10000
           assert not any('var/jb' in n for n in names)
           print('deb OK')
           PY
