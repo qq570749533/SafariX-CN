@@ -1,4 +1,16 @@
-# SafariX-CN
+# Safari X 简体中文
+
+Safari X 简体中文：SafariX 设置界面显示层汉化（thin arm64e / RootHide）
+
+## 基本信息
+
+- 包名：`com.safarix.zh-hans`
+- 当前版本：`1.0-14`
+- 架构：`iphoneos-arm64e`
+- 依赖：`mobilesubstrate, firmware (>= 15.0)`
+- 构建：GitHub Actions，Intel 免 brew（macos-15-intel）
+
+## 详细说明
 
 对上游 `com.0xkuj.safarix` 1.9.9.1 的**显示层汉化 hook**（独立 dylib）。
 设备：iPhone 14 Pro Max / iOS 16.5 / Dopamine 隐根 / libhooker roothide。
